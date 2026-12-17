@@ -122,8 +122,8 @@ class UpdateMixin:
             lines.append(f"更新內容：{info['notes']}")
         lines.append("")
         if updater.can_auto_update():
-            lines.append("按「自動更新」會自己下載、換成新版、重新打開（第一次要用被邀請的 GitHub 帳號授權）。")
-        lines.append("按「前往下載」會打開 GitHub 下載頁（要用被邀請的 GitHub 帳號登入）。")
+            lines.append("按「自動更新」會自己下載、換成新版、重新打開。")
+        lines.append("按「前往下載」會打開 GitHub 下載頁。")
         lines.append("下載 zip 後：右鍵 → 內容 → 勾「解除封鎖」→ 解壓縮，用新的 exe 取代舊的。")
         return lines
 
@@ -192,11 +192,8 @@ class UpdateMixin:
         if self.busy:
             messagebox.showinfo(self.APP_TITLE, "讀取 / 產生完再更新。", parent=parent or self)
             return
-        token = updater.load_token()
-        if token:
-            self._download_update(token, info, parent)
-        else:
-            self._authorize_then(lambda t: self._download_update(t, info, parent), parent)
+        # repo 公開：先不登入直接下載；下載不到（改回私人）才用存著的授權或重新授權
+        self._download_update(updater.load_token(), info, parent, public_first=True)
 
     def _task_window(self, parent, title):
         win, frame = self._dialog(title)
@@ -272,7 +269,7 @@ class UpdateMixin:
 
         self._run_bg(updater.start_device_flow, got_flow)
 
-    def _download_update(self, token, info, parent):
+    def _download_update(self, token, info, parent, public_first=False):
         win, say, cancelled, _extra = self._task_window(parent, "自動更新")
         say(f"下載 v{info.get('version', '')}…")
         progress = {}
@@ -294,6 +291,12 @@ class UpdateMixin:
                 return
             if win.winfo_exists():
                 win.destroy()
+            if isinstance(error, updater.NoAccess) and public_first:
+                if token:
+                    self._download_update(token, info, parent)
+                else:
+                    self._authorize_then(lambda t: self._download_update(t, info, parent), parent)
+                return
             if isinstance(error, updater.NoAccess):
                 updater.clear_token()
                 if messagebox.askyesno(self.APP_TITLE, "授權的 GitHub 帳號沒有權限下載（要被邀請進 pdf2label、而且接受邀請）。\n"
@@ -313,4 +316,4 @@ class UpdateMixin:
             updater.install_and_restart(new_exe)
             self.destroy()
 
-        self._run_bg(lambda: updater.download_latest(token, on_progress, cancelled), done)
+        self._run_bg(lambda: updater.download_latest(None if public_first else token, on_progress, cancelled), done)

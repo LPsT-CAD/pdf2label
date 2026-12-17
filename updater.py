@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """自動更新：用使用者自己的 GitHub 帳號授權（GitHub App 的 Device Flow），從私人 repo 的最新 Release 下載
-zip、換掉 exe、重新打開。exe 裡沒有任何金鑰（Client ID 不是密碼），沒被邀請進 repo 的帳號下載不到。
+zip、換掉 exe、重新打開。repo 公開時不用登入直接下載（token=None）；改回私人時才走授權。
+exe 裡沒有任何金鑰（Client ID 不是密碼）。
 
 授權存在 %APPDATA%\\pdf2label\\github_token.bin，用 Windows DPAPI 加密（只有同一個 Windows 使用者解得開）。
 GitHub App 只給「Contents 唯讀」，只裝在需要的 repo。
@@ -121,10 +122,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _api(path, token, accept="application/vnd.github+json"):
-    request = urllib.request.Request(f"https://api.github.com/{path}", headers={
-        "Accept": accept, "Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28",
-    })
-    return request
+    """token 是 None = 不登入（公開 repo 直接下載）。"""
+    headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return urllib.request.Request(f"https://api.github.com/{path}", headers=headers)
 
 
 def latest_release(token):
