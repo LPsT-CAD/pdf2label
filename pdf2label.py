@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-單線圖 PDF → 標籤資料（GUI 版）
+小黃掛牌：單線圖 PDF / Excel → 標籤檔（GUI）
 
 安裝套件（只需一次）：  pip install pdfplumber openpyxl
 執行：雙擊本檔，或  python pdf2label_gui.py
@@ -24,7 +24,7 @@ try:  # 拖放檔案進視窗；沒裝 tkinterdnd2 時照樣能用「加入檔�
 except Exception:  # noqa
     DND_FILES, _TkBase = None, tk.Tk
 
-APP_TITLE = "單線圖 PDF → 標籤資料"
+APP_TITLE = "小黃掛牌"
 
 EP_RE = re.compile(r"^[A-Z]{2}\d{2}-[A-Z0-9]+-\d{2}$")          # 終點編號：CH03-BG-01、MF01-CDA-01
 SRC_RE = re.compile(r"^[A-Z]\d(?:-[A-Za-z0-9]+)+-L\d+-\S+$")    # 來源點位：R1-N2-L20-r.5-02-03、A3-2-CDA-L40-h.5-08-25
@@ -1219,7 +1219,7 @@ if __name__ == "__main__":
         sys.stdout = sys.stdout or open(os.devnull, "w")
         sys.stderr = sys.stderr or open(os.devnull, "w")
     if len(sys.argv) == 5 and sys.argv[1] == "--selftest":
-        # 檢查打包後的 exe：pdf2label.exe --selftest 結果.txt 單線圖.pdf 輸出標籤檔.xlsm（不開視窗）
+        # 檢查打包後的 exe：小黃掛牌.exe --selftest 結果.txt 單線圖.pdf 輸出標籤檔.xlsm（不開視窗）
         out, pdf, xlsm = sys.argv[2:]
         lines = []
         try:

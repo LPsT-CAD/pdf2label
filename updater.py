@@ -22,7 +22,7 @@ import zipfile
 GITHUB_APP_CLIENT_ID = "Iv23liBexlckBkrynEka"  # LPsT-CAD 組織的 GitHub App（跟 PID 產生器共用）
 REPO = "LPsT-CAD/pdf2label"
 ASSET_NAME = "pdf2label.zip"
-EXE_IN_ZIP = "pdf2label.exe"
+EXE_IN_ZIP = "小黃掛牌.exe"
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pdf2label")
 TOKEN_PATH = os.path.join(SETTINGS_DIR, "github_token.bin")
 TIMEOUT = 20
@@ -174,10 +174,12 @@ def download_latest(token, progress=lambda done, total: None, cancelled=lambda: 
             done += len(chunk)
             progress(done, total)
     with zipfile.ZipFile(zip_path) as z:
-        member = next((n for n in z.namelist() if n.replace("\\", "/").endswith("/" + EXE_IN_ZIP) or n == EXE_IN_ZIP), None)
+        names = z.namelist()
+        member = next((n for n in names if n.replace("\\", "/").endswith("/" + EXE_IN_ZIP) or n == EXE_IN_ZIP), None)
+        member = member or next((n for n in names if n.lower().endswith(".exe")), None)  # 改過名字的版本
         if member is None:
             raise RuntimeError(f"下載的 zip 裡找不到 {EXE_IN_ZIP}")
-        new_exe = os.path.join(folder, "new_" + EXE_IN_ZIP)
+        new_exe = os.path.join(folder, "new_" + os.path.basename(member))
         with z.open(member) as src, open(new_exe, "wb") as dst:
             while True:
                 chunk = src.read(1024 * 1024)

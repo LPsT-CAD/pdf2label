@@ -55,7 +55,7 @@ def is_forced(info):
 
 
 class UpdateMixin:
-    APP_TITLE = "pdf2label"
+    APP_TITLE = "小黃掛牌"
 
     def init_updates(self):
         self.update_settings = load_settings()
