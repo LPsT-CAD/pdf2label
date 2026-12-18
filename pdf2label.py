@@ -351,7 +351,7 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None):
         if owner:
             s = owner[-1]
             doubt = set(s["doubt"]) | ({"TPOC"} if _ocr_unsure(w, EP_RE) else set())
-            result.append((s["gas"], w["text"], s["point"], doubt))
+            result.append((s["gas"], fix_nolabel(w["text"]), s["point"], doubt))
     return result, all_words
 
 
@@ -412,6 +412,14 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
 #   之後同一欄裡的終點（CH06-SG-10）都屬於這個來源，直到下一個來源；SPARE 跳過。
 #   沒有來源、直接寫氣體的（Exhaust → SEX(酸排)）：點位留空、標要核對。
 # 機台編號 = 「TOOL ID」右邊那格；機台柱位 = 「柱位:」右邊那格。
+
+_NOLABEL = re.compile(r"^N[o0][lI1|]abe[lI1|](?=\d)", re.IGNORECASE)
+
+
+def fix_nolabel(t):
+    """沒有標籤的機台終點寫「Nolabel01-SG-01」（小寫 l）；圖面常寫成 NolabeI / Nolabe1 → 改回 Nolabel。"""
+    return _NOLABEL.sub("Nolabel", t)
+
 
 XLSX_EP = re.compile(r"^(?=.*\d)[A-Za-z0-9]+-[A-Z0-9]+-\d{2}$")   # Excel 的終點（含 Nolabel01-SG-01 這種）
 XLSX_SRC = re.compile(r"^(?=.*\d)[A-Za-z0-9]+[-_][A-Za-z0-9_.\-()]+$")
@@ -500,7 +508,7 @@ def parse_xlsx(path, pending_text):
                             doubt.add("點位")
                         else:
                             point = pending_text if src == PENDING else src
-                        rows.append((gas, t, point, doubt, False))
+                        rows.append((gas, fix_nolabel(t), point, doubt, False))
     finally:
         wb.close()
     eq = eq if EQ_RE.match(eq or "") else ((eq, True) if eq else "")
