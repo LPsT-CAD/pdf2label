@@ -275,7 +275,7 @@ class InkCheck:
 
 
 SIZE_RE = re.compile(r'^\d+(?:/\d+)?["”″]$')                       # 管徑：1/4"、3/8"
-EP_GEN = re.compile(r"^(?=[^-]*[A-Z])(?=.*\d)[A-Z0-9]+(?:-[A-Z0-9]+){1,4}$")   # 終點（一般）：英數字 + 橫線
+EP_GEN = re.compile(r"^(?=[^-]*[A-Za-z])(?=.*\d)[A-Za-z0-9]+(?:-[A-Z0-9]+){1,4}$")   # 終點（一般）：英數字 + 橫線（第一段可小寫：Nolabel01-SG-01）
 SRC_GEN = re.compile(r"^[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9.]+){3,}$")  # 來源（一般）：橫線分 4 段以上
 
 
