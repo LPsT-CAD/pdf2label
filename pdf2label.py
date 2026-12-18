@@ -492,7 +492,7 @@ def parse_xlsx(path, pending_text):
                         if not owner:
                             continue
                         b_row, gas, src = owner[-1]
-                        doubt = set() if EP_RE.match(t) else {"TPOC"}  # 不是標準格式（Nolabel…）要核對
+                        doubt = set()  # Excel 的字是原字，Nolabel… 這種也是對的，不用標
                         if not gas:
                             gas, doubt = "?", {"系統名稱"}
                         if src is None:
