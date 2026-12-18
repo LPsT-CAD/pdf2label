@@ -15,6 +15,8 @@ from tkinter import filedialog, messagebox, ttk
 
 import pdfplumber
 
+import word_bank
+
 from update_ui import UpdateMixin
 from version import VERSION_TEXT
 
@@ -167,7 +169,25 @@ def ocr_page_words(pdf_path, index):
             t2, d2 = _ocr_token(part, sc)
             words.append({"text": t2, "x0": x0 + (x1 - x0) * i / n, "x1": x0 + (x1 - x0) * pos / n,
                           "top": y0, "bottom": y1, "upright": upright, "doubt": d2})
+    for w in words:
+        _fix_by_bank(w)
     return words
+
+
+def _fix_by_bank(w):
+    """OCR 不確定的字（氣體名稱這類，沒有橫線）拿整個單字去單字庫對，只有一種寫法對得上就用、不再標要核對。
+    終點 / 來源編號（有橫線）不補：數字錯了單字庫救不回來，照格式檢查跟核對流程。"""
+    t = w["text"]
+    if not w.get("doubt") or "-" in t:
+        return
+    try:
+        fixed = word_bank.resolve(t)
+    except Exception:  # noqa
+        return
+    if fixed:
+        if fixed != t:
+            w["bank_from"] = t
+        w["text"], w["doubt"] = fixed, False
 
 
 _SIZE_PREFIX = re.compile(r'^(\d+(?:/\d+)?["”″\'’]+)(\S+)$')   # 1/4"CH03-BG-01：OCR 常把管徑跟終點黏在一起
@@ -371,6 +391,13 @@ def near_misses(page, words):
     return out
 
 
+def _collect_words(texts):
+    try:
+        word_bank.collect(list(texts))
+    except Exception:  # noqa  單字庫有問題也不影響讀圖
+        pass
+
+
 def parse_pdf(path, pending_text, log=None, warnings=None):
     """回傳 (rows, eq, machine, 用 OCR 的頁碼)。rows：(氣體, 終點, 點位, 要核對的欄位, 是否 OCR)。"""
     rows, eq, machine, ocr_pages, eq_doubt = [], "", "", [], False
@@ -378,6 +405,7 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
         for i, page in enumerate(pdf.pages):
             hidden = []
             items, words = parse_page(page, pending_text, ink=InkCheck(path, i), hidden=hidden)
+            _collect_words(w["text"] for w in words)  # 文字層的字是確定對的 → 收進單字庫
             if warnings is not None:
                 for t in hidden:
                     warnings.append(f"{Path(path).name} 第 {i + 1} 頁：「{t}」在圖上看不到（被遮住），已略過")
@@ -393,6 +421,9 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
                     if used_ocr:
                         ocr_pages.append(i + 1)
                     if warnings is not None:
+                        for w in owords:
+                            if w.get("bank_from"):
+                                warnings.append(f"{Path(path).name} 第 {i + 1} 頁：照單字庫改字：{w['bank_from']} → {w['text']}")
                         for t in near_misses(page, owords):
                             warnings.append(f"{Path(path).name} 第 {i + 1} 頁：OCR 讀到「{t}」，格式不符沒採用，請看圖確認是否漏掉")
                         if not items:
@@ -445,6 +476,7 @@ def parse_xlsx(path, pending_text):
                         grid[(c.row, c.column)] = t
             if not grid:
                 continue
+            _collect_words(grid.values())  # Excel 的字是原字 → 收進單字庫
 
             def right_of(r, c):
                 for cc in range(c + 1, c + 12):
