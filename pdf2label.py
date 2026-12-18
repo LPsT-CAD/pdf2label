@@ -413,6 +413,7 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
 #   沒有來源、直接寫氣體的（Exhaust → SEX(酸排)）：點位留空、標要核對。
 # 機台編號 = 「TOOL ID」右邊那格；機台柱位 = 「柱位:」右邊那格。
 
+XLSX_EP = re.compile(r"^(?=.*\d)[A-Za-z0-9]+-[A-Z0-9]+-\d{2}$")   # Excel 的終點（含 Nolabel01-SG-01 這種）
 XLSX_SRC = re.compile(r"^(?=.*\d)[A-Za-z0-9]+[-_][A-Za-z0-9_.\-()]+$")
 LEVEL_RE = re.compile(r"^L\d+$")
 
@@ -443,20 +444,28 @@ def parse_xlsx(path, pending_text):
                         return grid[(r, cc)]
                 return ""
 
+            # 切欄：每欄頂部「柱位:」的左邊一格、底部「版本:」那格（有的欄沒有「版本:」）
             starts, foot, head = [], None, 0
             for (r, c), t in grid.items():
-                if t.replace("：", ":") == "版本:":
+                t2 = t.replace("：", ":").replace(" ", "")
+                if t2 == "版本:":
                     starts.append(c)
+                if t2 in ("版本:", "TOOLID", "工程名稱"):
                     foot = r if foot is None else min(foot, r)
-                elif t.replace(" ", "").upper() == "TOOLID" and not eq:
+                if t2.upper() == "TOOLID" and not eq:
                     eq = right_of(r, c)
-                elif t.replace("：", ":").startswith("柱位:"):
+                elif t2.startswith("柱位:"):
+                    starts.append(max(c - 1, 1))
                     head = max(head, r)
                     if not machine:
-                        machine = t.split(":", 1)[1].strip() or right_of(r, c)
+                        machine = t.replace("：", ":").split(":", 1)[1].strip() or right_of(r, c)
             if not starts:
                 continue
-            starts = sorted(set(starts))
+            merged = []
+            for c in sorted(set(starts)):
+                if not merged or c - merged[-1] > 2:  # 同一欄的「柱位:」跟「版本:」差一格
+                    merged.append(c)
+            starts = merged
             maxc = max(c for _, c in grid)
             last = (foot or max(r for r, _ in grid)) - 1
             for i, c0 in enumerate(starts):
@@ -477,13 +486,13 @@ def parse_xlsx(path, pending_text):
                 for r in range(head + 1, last + 1):
                     for c in range(c0 + 1, c1 + 1):
                         t = grid.get((r, c), "")
-                        if not EP_RE.match(t):
+                        if not XLSX_EP.match(t):
                             continue
                         owner = [b for b in blocks if b[0] <= r] or [b for b in blocks if b[0] <= r + 1]
                         if not owner:
                             continue
                         b_row, gas, src = owner[-1]
-                        doubt = set()
+                        doubt = set() if EP_RE.match(t) else {"TPOC"}  # 不是標準格式（Nolabel…）要核對
                         if not gas:
                             gas, doubt = "?", {"系統名稱"}
                         if src is None:
