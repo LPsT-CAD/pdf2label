@@ -3,7 +3,7 @@
 
 發新版時：改 APP_VERSION → 打包 → 發 GitHub Release → 更新版本公告（秘密 Gist）。
 """
-APP_VERSION = (2026, 12, 18, 2)
+APP_VERSION = (2026, 12, 22, 1)
 VERSION_TEXT = ".".join(str(v) for v in APP_VERSION)
 
 # 版本公告：秘密 Gist 裡的一個小 JSON（version / date / notes / url / min_version），不用登入就讀得到；

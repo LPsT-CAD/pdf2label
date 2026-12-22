@@ -1349,8 +1349,9 @@ if __name__ == "__main__":
             table = build_table([Path(pdf)], opt, marks=marks, warnings=warns)
             lines.append(f"rows {len(table)} first {table[0][:3] if table else None}")
             with pdfplumber.open(pdf) as doc:
-                items, _ = parse_page(doc.pages[1], PENDING, ocr_page_words(pdf, 1))
-            lines.append(f"ocr page2 rows {len(items)}")
+                n = min(1, len(doc.pages) - 1)
+                items, _ = parse_page(doc.pages[n], PENDING, ocr_page_words(pdf, n))
+            lines.append(f"ocr page{n + 1} rows {len(items)}")
             import shutil
             shutil.copyfile(TEMPLATE, xlsm)
             lines.append(f"xlsm {write_to_xlsm(xlsm, table, marks, lambda _: 'replace', make_qr=True)}")
