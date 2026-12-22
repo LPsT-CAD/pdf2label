@@ -1160,11 +1160,20 @@ class Wizard(UpdateMixin, _TkBase):
         self.lbl_status.configure(text="產生標籤檔中（Excel 產生 QR 需要一點時間）…")
         self.btn_next.configure(state="disabled")
         self.update()
+        copied = False
         try:
             import shutil
+            if Path(out).exists() and _file_locked(out):
+                raise RuntimeError(f"「{Path(out).name}」正開著，請先在 Excel 關掉它，或換一個檔名。")
             shutil.copyfile(TEMPLATE, out)
+            copied = True
             n, _, ocr_n = write_to_xlsm(out, self.table, self.marks, lambda _: "replace", make_qr=True)
         except Exception as e:  # noqa
+            if copied and not getattr(e, "saved", False):
+                try:  # 只做到一半、裡面還是範本的範例資料：不要留下來被誤用
+                    Path(out).unlink()
+                except OSError:
+                    pass
             messagebox.showerror(APP_TITLE, f"產生失敗：\n{e}")
             return
         finally:
@@ -1256,19 +1265,85 @@ def run_macro_auto_ok(xl, macro):
 TEMPLATE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "小黃掛牌範例BG_(NEW).xlsm"
 
 
+def _excel_ready(xl, seconds=3):
+    """Excel 正在編輯格子、開著對話框、剛啟動或正在關閉時會拒絕外部指令：等一下，還是不行回傳 False。"""
+    import time
+    end = time.time() + seconds
+    while True:
+        try:
+            xl.Visible = True
+            xl.Workbooks.Count
+            return True
+        except Exception:  # noqa
+            if time.time() > end:
+                return False
+            time.sleep(0.3)
+
+
+def _file_locked(path):
+    """檔案是不是正被別的程式（Excel）開著。"""
+    try:
+        with open(path, "r+b"):
+            return False
+    except PermissionError:
+        return True
+
+
 def write_to_xlsm(path, table, marks, ask_mode, make_qr=False):
     """用 Excel 本身把資料填進標籤檔的「資料輸入」頁（B～H），不動按鈕、巨集、QR 圖片。
-    檔案已開著就直接寫進那個視窗；沒開就用 Excel 開起來。
-    make_qr=False：寫完不存檔，留給使用者確認後再存；True：接著跑 QR_Code 巨集並存檔。
+    make_qr=True（剛複製出來的新檔）：另開一個 Excel 在背景做，跑 QR_Code 巨集、存檔後才顯示，
+      不受使用者手上那個 Excel 影響（它正忙的話會拒絕指令）。
+    make_qr=False（現有的標籤檔）：檔案已開著就直接寫進那個視窗，沒開就開起來；寫完不存檔，留給使用者確認。
     ask_mode(已有筆數) → "replace" / "append" / None（取消）。回傳 (寫入筆數, 起始列, OCR 筆數)。"""
     import pythoncom
     import win32com.client
     pythoncom.CoInitialize()
+    xl, own = None, False
+    if not make_qr:
+        try:
+            xl = win32com.client.GetActiveObject("Excel.Application")
+        except Exception:  # noqa
+            xl = None
+        if xl is not None and not _excel_ready(xl):
+            if _file_locked(path):
+                raise RuntimeError("Excel 正忙，沒辦法寫入。\n請到 Excel 按 Esc 離開正在編輯的格子、關掉開著的對話框，再試一次。")
+            xl = None
+        if xl is None and _file_locked(path):
+            raise RuntimeError("這個檔案正被別的程式開著，請先關掉再試一次。")
+    if xl is None:
+        try:
+            xl, own = win32com.client.DispatchEx("Excel.Application"), True
+        except Exception as e:  # noqa
+            raise RuntimeError(f"開不了 Excel，請確認有安裝 Excel 桌面版。\n（{e}）")
     try:
-        xl = win32com.client.GetActiveObject("Excel.Application")
+        result = _fill_workbook(xl, path, table, marks, ask_mode, make_qr)
+        xl.Visible = True
+        xl.UserControl = True  # 程式關掉後 Excel 照樣開著
+        _bring_to_front(xl)
+        return result
+    except Exception as e:
+        if own and not getattr(e, "saved", False):  # 沒做完：把自己開的 Excel 收掉，不要留在背景
+            try:
+                xl.DisplayAlerts = False
+                xl.Quit()
+            except Exception:  # noqa
+                pass
+        elif own:
+            xl.Visible = True
+            xl.UserControl = True
+        raise
+
+
+def _bring_to_front(xl):
+    try:
+        xl.WindowState = -4137  # 最大化，帶到前面
+        import win32gui
+        win32gui.SetForegroundWindow(xl.Hwnd)
     except Exception:  # noqa
-        xl = win32com.client.Dispatch("Excel.Application")
-    xl.Visible = True
+        pass
+
+
+def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
     target = str(Path(path).resolve()).lower()
     wb = None
     for w in xl.Workbooks:
@@ -1326,15 +1401,11 @@ def write_to_xlsm(path, table, marks, ask_mode, make_qr=False):
         wb.Save()
         err = [m for m in msgs if "錯誤" in m or "找不到" in m]
         if err:
-            raise RuntimeError("標籤檔巨集回報：\n" + "\n".join(err) + "\n\n（資料已填入並存檔，請在 Excel 檢查）")
+            e = RuntimeError("標籤檔巨集回報：\n" + "\n".join(err) + "\n\n（資料已填入並存檔，請在 Excel 檢查）")
+            e.saved = True
+            raise e
     ws.Activate()
     ws.Range(f"B{start}").Select()
-    try:
-        xl.WindowState = -4137  # 最大化，帶到前面
-        import win32gui
-        win32gui.SetForegroundWindow(xl.Hwnd)
-    except Exception:  # noqa
-        pass
     return n, start, ocr_n
 
 
