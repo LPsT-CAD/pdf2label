@@ -526,6 +526,15 @@ def fix_nolabel(t):
 XLSX_EP = re.compile(r"^(?=.*\d)[A-Za-z0-9]+-[A-Z0-9]+-\d{2}$")   # Excel 的終點（含 Nolabel01-SG-01 這種）
 XLSX_SRC = re.compile(r"^(?=.*\d)[A-Za-z0-9]+[-_][A-Za-z0-9_.\-()]+$")
 LEVEL_RE = re.compile(r"^L\d+$")
+_CHLORINE = {"Cl2", "HCl", "ClF3", "BCl3", "SiCl4", "SiHCl3", "SiH2Cl2", "SiH3Cl", "TiCl4", "CCl4", "CHCl3", "NCl3", "WCl6"}
+
+
+def fix_gas(name):
+    """含氯的氣體，氯的小寫 l 常被寫成大寫 I / 1（CIF3、CI2、HCI）→ 改回 l。只改 _CHLORINE 裡有的。"""
+    def one(t):
+        r = re.sub(r"C[I1|]", "Cl", t)
+        return r if r in _CHLORINE else t
+    return " ".join(one(t) for t in name.split(" "))
 
 
 def _cell_text(v):
@@ -637,6 +646,7 @@ def build_table(paths, opt, log=None, marks=None, warnings=None):
             elif eq_doubt:
                 warnings.append(f"{Path(p).name}：機台編號讀成「{eq}」，請確認")
         for gas, ep, point, doubt, ocr in rows:
+            gas = fix_gas(gas)  # 先改名再編號：CIF3 跟 ClF3 算同一種
             n = counter.get(gas, 0)
             counter[gas] = n + 1
             tpoc = f"{eq}-{ep}" if eq else ep  # TPOC 固定加機台編號
