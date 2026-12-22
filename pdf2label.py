@@ -57,7 +57,7 @@ OCR_TILE, OCR_OVERLAP = 2000, 800       # 重疊要比最長的一段字寬（18
 OCR_MIN_CONF = 0.90
 _TO_DIGIT = str.maketrans("OoQDIl|SsZzBG", "0000111552286")
 _TO_ALPHA = str.maketrans("012586", "OIZSBG")
-_DASHES = str.maketrans({"—": "-", "–": "-", "－": "-", "‐": "-", "‑": "-", "_": "-", "一": "-"})
+_DASHES = str.maketrans({"—": "-", "–": "-", "－": "-", "‐": "-", "‑": "-", "一": "-"})
 _ocr_engine = None
 
 
@@ -101,7 +101,7 @@ def _ocr_token(text, conf):
     if "待排" in flat:
         return PENDING, conf < OCR_MIN_CONF or flat not in ("待排點", "待排点")
     for fix in (fix_ep, fix_src):
-        r = fix(flat)
+        r = fix(flat.replace("_", "-"))
         if r:
             return r, conf < OCR_MIN_CONF or r != t
     return t, conf < OCR_MIN_CONF
@@ -234,12 +234,25 @@ def find_eq(words):
         elif t.startswith("EQ:") and len(t) > 3:
             eq = t[3:]
             return eq, bool(w.get("doubt")) or not EQ_RE.match(eq)
+    for w in words:  # 沒有「EQ :」的圖框：「TOOL ID」右邊那格
+        t = w["text"].replace(" ", "").upper()
+        if t in ("TOOL", "TOOLID"):
+            line = sorted((x for x in words if abs(x["top"] - w["top"]) < 6 and x["x0"] > w["x1"] - 1),
+                          key=lambda x: x["x0"])
+            if t == "TOOL":
+                if not line or line[0]["text"].strip(":： ").upper() != "ID":
+                    continue
+                line = line[1:]
+            line = [x for x in line if x["text"].strip(":： ")]
+            if line:
+                eq = line[0]["text"].strip(":： ")
+                return eq, bool(line[0].get("doubt")) or not EQ_RE.match(eq)
     return "", True
 
 
 def find_machine_pos(words):
-    for w in words:
-        if w["text"].startswith("機台柱位"):
+    for w in sorted(words, key=lambda w: not w["text"].startswith("機台柱位")):  # 「機台柱位」優先，沒有才用「柱位」
+        if w["text"].startswith(("機台柱位", "柱位")):
             rest = w["text"].split("：", 1)[-1].strip()
             if rest:
                 return rest
@@ -319,14 +332,46 @@ def is_source(w, words):
     return bool(SRC_GEN.match(t)) and not _size_before(w, words) and not EP_RE.match(t)
 
 
+def left_headers(words, right):
+    """圖面左邊每一組的「名稱 管徑」（EVAC 1/4"、O3 in 3/8"、LDS-1 1/4"）+ 正下方靠右對齊那行（來源，不限格式）。
+    回傳 [(名稱的字, 來源的字, 這行的 top)]；沒有下一行的來源是空的。"""
+    out = []
+    for z in words:
+        if not SIZE_RE.match(z["text"]) or z["x1"] > right * 0.35:
+            continue
+        h = max(z["bottom"] - z["top"], 1)
+        line = [x for x in words if x is not z and abs(x["top"] - z["top"]) < h * 0.4]
+        if any(0 <= x["x0"] - z["x1"] < h * 0.8 and not re.match(r"^\d+F\W?$", x["text"]) for x in line):  # 2F、3F 樓層不算
+            continue  # 管徑後面緊接著字：是管材、閥件說明，不是左邊的標題
+        name, edge = [], z["x0"]
+        for x in sorted((x for x in line if x["x1"] <= z["x0"] + 1), key=lambda x: -x["x0"]):
+            if edge - x["x1"] > h * 1.2:
+                break
+            name.insert(0, x)
+            edge = x["x0"]
+        if not name or not re.search(r"[A-Za-z]", name[0]["text"]) or any(SIZE_RE.match(x["text"]) for x in name):
+            continue
+        below = [x for x in words if h * 0.8 <= x["top"] - z["top"] <= h * 2.2 and x["x0"] < z["x1"]
+                 and x["x1"] <= z["x1"] + h * 1.5]
+        src = []
+        if below:
+            top = min(x["top"] for x in below)
+            row = sorted((x for x in below if x["top"] - top < h * 0.4), key=lambda x: x["x0"])
+            if abs(row[-1]["x1"] - z["x1"]) <= h * 1.5 and not any(SIZE_RE.match(x["text"]) for x in row):
+                src = row
+        out.append((name, src, z["top"]))
+    return out
+
+
 def _ocr_unsure(w, strict):
     """OCR 讀的字（有 doubt 欄位）不是已知格式 → 要核對。"""
     return "doubt" in w and (w["doubt"] or not strict.match(w["text"]))
 
 
-def parse_page(page, pending_text, all_words=None, ink=None, hidden=None):
+def parse_page(page, pending_text, all_words=None, ink=None, hidden=None, orphans=None):
     """回傳 ([(氣體, 終點, 點位, 要核對的欄位 set)], 全部的字)。
-    ink：InkCheck，給了就略過看不到的終點 / 來源，文字放進 hidden。"""
+    ink：InkCheck，給了就略過看不到的終點 / 來源，文字放進 hidden。
+    orphans：給 list 就放找不到來源、沒採用的終點。"""
     if all_words is None:
         all_words = page.extract_words(keep_blank_chars=False, use_text_flow=False)
     bottom, right = frame_limits(all_words, page)
@@ -363,6 +408,19 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None):
             if w["text"] != PENDING and _ocr_unsure(w, SRC_RE) or w.get("doubt"):
                 doubt.add("點位")
             sources.append({"gas": gas["text"], "point": point, "y": line_top, "doubt": doubt})
+    # 來源不是已知格式的（VB…-S1、LDS-1、O ZONE…）：照左邊「名稱 管徑 / 下一行來源」的排法補
+    known = [s["y"] for s in sources]
+    for name, src, y in left_headers(words, right):
+        if any(abs(y - k) < 5 for k in known):
+            continue
+        doubt = set()
+        if any("doubt" in x for x in name) and (any(x["doubt"] for x in name) or not GAS_RE.match(name[0]["text"])):
+            doubt.add("系統名稱")
+        # 沒寫來源、沒寫完（R1-DA-L40-）、或 OCR 讀的（格式不固定，沒辦法檢查）
+        if not src or src[-1]["text"].endswith("-") or any("doubt" in x for x in src):
+            doubt.add("點位")
+        sources.append({"gas": " ".join(x["text"] for x in name), "point": " ".join(x["text"] for x in src),
+                        "y": y, "doubt": doubt})
     sources.sort(key=lambda s: s["y"])
 
     result = []
@@ -372,6 +430,8 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None):
             s = owner[-1]
             doubt = set(s["doubt"]) | ({"TPOC"} if _ocr_unsure(w, EP_RE) else set())
             result.append((s["gas"], fix_nolabel(w["text"]), s["point"], doubt))
+        elif orphans is not None:
+            orphans.append(w["text"])
     return result, all_words
 
 
@@ -403,8 +463,8 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
     rows, eq, machine, ocr_pages, eq_doubt = [], "", "", [], False
     with pdfplumber.open(path) as pdf:
         for i, page in enumerate(pdf.pages):
-            hidden = []
-            items, words = parse_page(page, pending_text, ink=InkCheck(path, i), hidden=hidden)
+            hidden, orphans = [], []
+            items, words = parse_page(page, pending_text, ink=InkCheck(path, i), hidden=hidden, orphans=orphans)
             _collect_words(w["text"] for w in words)  # 文字層的字是確定對的 → 收進單字庫
             if warnings is not None:
                 for t in hidden:
@@ -416,7 +476,8 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
                     log(f"{Path(path).name} 第 {i + 1} 頁沒有文字，OCR 中…")
                 owords = ocr_page_words(path, i)
                 if not any("點料" in w["text"] for w in owords):
-                    items, words = parse_page(page, pending_text, owords)
+                    orphans = []
+                    items, words = parse_page(page, pending_text, owords, orphans=orphans)
                     used_ocr = bool(items)
                     if used_ocr:
                         ocr_pages.append(i + 1)
@@ -432,6 +493,16 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
                 eq, eq_doubt = find_eq(words)
             machine = machine or find_machine_pos(words)
             rows.extend((g, e, p, d, used_ocr) for g, e, p, d in items)
+            if warnings is not None:
+                where = f"{Path(path).name} 第 {i + 1} 頁"
+                if orphans:
+                    warnings.append(f"{where}：這些終點找不到來源，沒有採用：{'、'.join(orphans)}")
+                blank = [e for g, e, p, d in items if not p]
+                if blank:
+                    warnings.append(f"{where}：{len(blank)} 筆圖上沒寫來源，點位留空（{'、'.join(sorted(set(blank)))}）")
+                for g, e, p, d in items:
+                    if p.endswith("-"):
+                        warnings.append(f"{where}：{e} 的來源「{p}」圖上沒寫完，請補上")
     if eq and eq_doubt:
         eq = (eq, True)  # 要核對：OCR 讀的或格式怪
     return rows, eq, machine, ocr_pages
