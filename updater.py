@@ -25,6 +25,7 @@ ASSET_NAME = "pdf2label.zip"
 EXE_IN_ZIP = "小黃掛牌.exe"
 SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pdf2label")
 TOKEN_PATH = os.path.join(SETTINGS_DIR, "github_token.bin")
+PID_TOKEN_PATH = os.path.join(os.path.dirname(SETTINGS_DIR), "PID單線圖產生器", "github_token.bin")
 TIMEOUT = 20
 
 
@@ -44,12 +45,21 @@ def can_auto_update():
 # ---- 授權 (存檔加密) ----
 
 def load_token():
+    return _read_token(TOKEN_PATH)
+
+
+def _read_token(path):
     try:
         import win32crypt
-        with open(TOKEN_PATH, "rb") as f:
+        with open(path, "rb") as f:
             return win32crypt.CryptUnprotectData(f.read(), None, None, None, 0)[1].decode("utf-8")
     except Exception:
         return None
+
+
+def report_token():
+    """自動回報用的授權：這個程式的，沒有就用同一台電腦上 PID 單線圖產生器的（同一個 GitHub App、同一個使用者）。"""
+    return load_token() or _read_token(PID_TOKEN_PATH)
 
 
 def save_token(token):
@@ -112,6 +122,30 @@ def wait_for_token(flow, cancelled=lambda: False):
             break
         raise RuntimeError(f"GitHub 授權失敗：{result.get('error_description') or error}")
     raise RuntimeError("授權代碼過期了，請再試一次")
+
+
+# ---- 自動回報 ----
+
+def _post(token, path, data):
+    request = _api(f"repos/{REPO}/{path}", token)
+    request.data = json.dumps(data).encode("utf-8")
+    request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 404) or (e.code == 403 and "rate limit" not in e.read().decode("utf-8", "replace").lower()):
+            raise NoAccess(str(e)) from e
+        raise
+
+
+def create_issue(token, title, body):
+    """用使用者自己的授權開一筆 issue，回傳編號。GitHub App 沒裝到這個 repo → NoAccess。"""
+    return _post(token, "issues", {"title": title, "body": body})["number"]
+
+
+def add_comment(token, number, body):
+    _post(token, f"issues/{number}/comments", {"body": body})
 
 
 # ---- 下載最新版 ----

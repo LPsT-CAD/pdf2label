@@ -15,9 +15,11 @@ from tkinter import filedialog, messagebox, ttk
 
 import pdfplumber
 
+import report
 import word_bank
 
-from update_ui import UpdateMixin
+import updater
+from update_ui import UpdateMixin, load_settings, save_settings
 from version import VERSION_TEXT
 
 try:  # 拖放檔案進視窗；沒裝 tkinterdnd2 時照樣能用「加入檔案」
@@ -730,6 +732,8 @@ class Wizard(UpdateMixin, _TkBase):
 
         self.v_qty = tk.IntVar(value=4)
         self.v_machine = tk.BooleanVar(value=False)
+        # 自動回報：1 開、0 關、2 還沒問過（第一次有問題時問）
+        self.v_report = tk.IntVar(value={True: 1, False: 0}.get(load_settings().get("auto_report"), 2))
         self.v_pending = tk.StringVar(value="待排點")
         self.v_work = tk.StringVar(value="施作廠商：錸恩帕斯")
         self.v_pipe = tk.StringVar(value="管材廠商：NEW BEST")
@@ -909,6 +913,8 @@ class Wizard(UpdateMixin, _TkBase):
                         variable=self.v_machine).grid(row=5, column=0, columnspan=2, sticky="w", pady=6)
         tk.Label(g, text="TPOC 固定加機台編號（例：機台編號-CH03-BG-01）", bg=CARD, fg=SUB,
                  font=(self.f, 9)).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Checkbutton(g, text="有問題自動回報（內容和圖面會加密，只有維護的人打得開）", variable=self.v_report,
+                        command=self.toggle_report).grid(row=7, column=0, columnspan=2, sticky="w", pady=(14, 0))
         return f
 
     def page_review(self):
@@ -1054,6 +1060,8 @@ class Wizard(UpdateMixin, _TkBase):
                 self._result = (build_table(paths, opt, log=lambda s: setattr(self, "_log", s),
                                             marks=self.marks, warnings=self.warns), None)
             except Exception as e:  # noqa
+                import traceback
+                e.trace = traceback.format_exc()
                 self._result = (None, e)
 
         threading.Thread(target=work, daemon=True).start()
@@ -1074,6 +1082,8 @@ class Wizard(UpdateMixin, _TkBase):
         if err:
             self.go(1)
             messagebox.showerror(APP_TITLE, f"讀取失敗：\n{err}")
+            if report.needs_report(err):
+                self.report_problem("讀圖失敗", self.paths, err)
             return
         self.table = table
         self.refresh_tree()
@@ -1086,6 +1096,65 @@ class Wizard(UpdateMixin, _TkBase):
             if self.warns:
                 text += "\n\n" + "\n".join(self.warns[:15]) + ("\n…" if len(self.warns) > 15 else "")
             messagebox.showwarning(APP_TITLE, text.strip())
+        bad = report.problem_warnings(self.warns)
+        files = [p for p in self.paths if any(w.startswith(p.name) for w in bad)] if table else list(self.paths)
+        if files:
+            self.report_problem("圖讀不出來" if not table else "圖有部分讀不出來", files)
+
+    # ---------------- 自動回報 ----------------
+    def report_problem(self, kind, files, error=None):
+        """在背景送出加密的回報。第一次先問；關掉了、從原始碼跑、同一個問題送過了都不送。送不出去只在狀態列說一聲。"""
+        import os
+        if not (updater.can_auto_update() or os.environ.get("PDF2LABEL_REPORT_TEST")) or self.v_report.get() == 0:
+            return
+        if self.v_report.get() == 2:  # 還沒問過
+            ok = messagebox.askyesno(APP_TITLE, "要把這個問題自動回報給維護的人嗎？以後有問題也會自動送。\n\n"
+                                     "・會送出：錯誤內容、讀到的資料、這份圖面檔\n"
+                                     "・送之前會先加密，只有維護的人打得開\n"
+                                     "・會用你的 GitHub 帳號送出，別人看得到是哪個帳號送的\n\n"
+                                     "之後可以在「設定」那一步關掉。")
+            self.v_report.set(1 if ok else 0)
+            self.save_report_setting()
+            if not ok:
+                return
+            if not updater.report_token():
+                self._authorize_then(lambda t: self.report_problem(kind, files, error), self, why="回報問題")
+                return
+        token = updater.report_token()
+        if not token:
+            self.lbl_status.configure(text="有問題但沒有回報：這台還沒有 GitHub 授權（設定那一步可以授權）")
+            return
+        detail = f"{type(error).__name__}: {error}" if error else ""
+        info = {"version": VERSION_TEXT, "kind": kind, "error": detail, "trace": getattr(error, "trace", ""),
+                "files": [p.name for p in self.paths], "options": self.options(), "rows": len(self.table),
+                "warnings": list(self.warns), "table": [[str(v) for v in r] for r in self.table[:500]]}
+        files = list(files)
+
+        def work():
+            fp = report.fingerprint(VERSION_TEXT, kind, files, detail)
+            if fp in (self.update_settings.get("reported") or []):
+                return None
+            return report.send(token, VERSION_TEXT, kind, report.build(info, files)), fp
+
+        def done(result, err):
+            if err is not None:
+                self.lbl_status.configure(text="回報沒有送出：GitHub 帳號沒有權限" if isinstance(err, updater.NoAccess)
+                                          else "回報沒有送完（可能是網路問題）")
+            elif result:
+                self.update_settings["reported"] = ((self.update_settings.get("reported") or []) + [result[1]])[-300:]
+                save_settings(self.update_settings)
+                self.lbl_status.configure(text=f"已自動回報，編號 {result[0]}")
+
+        self._run_bg(work, done)
+
+    def save_report_setting(self):
+        self.update_settings["auto_report"] = bool(self.v_report.get())
+        save_settings(self.update_settings)
+
+    def toggle_report(self):
+        self.save_report_setting()
+        if self.v_report.get() and not updater.report_token():
+            self._authorize_then(lambda t: None, self, why="回報問題")
 
     # ---------------- 檢查 / 編輯 ----------------
     def refresh_tree(self):
@@ -1140,7 +1209,11 @@ class Wizard(UpdateMixin, _TkBase):
         try:
             n, start, ocr_n = write_to_xlsm(path, self.table, self.marks, self.ask_mode)
         except Exception as e:  # noqa
+            import traceback
+            e.trace = traceback.format_exc()
             messagebox.showerror(APP_TITLE, f"寫入失敗：\n{e}")
+            if report.needs_report(e):
+                self.report_problem("填入標籤檔失敗", self.paths, e)
             return
         if n:
             extra = f"\n其中 {ocr_n} 筆是 OCR 讀的（黃底），請對照圖面檢查。" if ocr_n else ""
@@ -1174,7 +1247,11 @@ class Wizard(UpdateMixin, _TkBase):
                     Path(out).unlink()
                 except OSError:
                     pass
+            import traceback
+            e.trace = traceback.format_exc()
             messagebox.showerror(APP_TITLE, f"產生失敗：\n{e}")
+            if report.needs_report(e):
+                self.after(100, lambda err=e: self.report_problem("產生標籤檔失敗", self.paths, err))
             return
         finally:
             self.busy = False

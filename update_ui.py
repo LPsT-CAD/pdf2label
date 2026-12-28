@@ -231,7 +231,7 @@ class UpdateMixin:
         threading.Thread(target=worker, daemon=True).start()
         poll()
 
-    def _authorize_then(self, next_step, parent):
+    def _authorize_then(self, next_step, parent, why="自動更新"):
         win, say, cancelled, extra = self._task_window(parent, "GitHub 授權")
         say("向 GitHub 要授權代碼…")
 
@@ -239,7 +239,7 @@ class UpdateMixin:
             if error is not None:
                 if win.winfo_exists():
                     win.destroy()
-                messagebox.showwarning(self.APP_TITLE, f"連不到 GitHub，沒辦法授權：{error}\n可以改用「前往下載」。")
+                messagebox.showwarning(self.APP_TITLE, f"連不到 GitHub，沒辦法授權：{error}")
                 return
             code = flow["user_code"]
             url = flow.get("verification_uri", "https://github.com/login/device")
@@ -248,8 +248,8 @@ class UpdateMixin:
                 self.clipboard_append(code)
             except tk.TclError:
                 pass
-            say("第一次自動更新要授權（之後不用）：\n\n"
-                "1. 用「被邀請進 pdf2label 的 GitHub 帳號」登入\n"
+            say(f"第一次{why}要授權（之後不用）：\n\n"
+                "1. 用你的 GitHub 帳號登入（沒有的話可以免費註冊）\n"
                 f"2. 輸入代碼  {code}  （已經複製，可以直接貼上）\n"
                 "3. 按 Authorize\n\n授權好這裡會自動繼續…")
             ttk.Button(extra, text="打開 GitHub 授權頁", command=lambda: webbrowser.open(url)).pack(anchor="w")
