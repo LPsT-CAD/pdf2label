@@ -320,6 +320,7 @@ class InkCheck:
 
 SIZE_RE = re.compile(r'^(?:\d+(?:-\d+)?(?:/\d+)?["”″]|\d+A|\d+mm)$')      # 管徑：1/4"、1-1/2"、15A、8mm
 EP_GEN = re.compile(r"^(?=[^-]*[A-Za-z])(?=.*\d)[A-Za-z0-9]+(?:-[A-Z0-9]+){1,4}$")   # 終點（一般）：英數字 + 橫線（第一段可小寫：Nolabel01-SG-01）
+TITLE_RE = re.compile(r"-V\d+$")
 SRC_GEN = re.compile(r"^[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9.]+){3,}$")  # 來源（一般）：橫線分 4 段以上
 
 
@@ -333,7 +334,11 @@ def _size_before(w, words):
 def is_endpoint(w, words):
     """終點：已知格式（CH03-BG-01），或「管徑後面接的英數字橫線編號」（格式不一定）。"""
     t = w["text"]
-    return bool(EP_RE.match(t)) or (bool(EP_GEN.match(t)) and _size_before(w, words))
+    if EP_RE.match(t):
+        return True
+    if TITLE_RE.search(t) or not EP_GEN.match(t):  # 圖上的大標題「機台編號-1-V1」不是終點
+        return False
+    return _size_before(w, words)
 
 
 def is_source(w, words):
@@ -923,8 +928,9 @@ class Wizard(UpdateMixin, _TkBase):
                         variable=self.v_machine).grid(row=5, column=0, columnspan=2, sticky="w", pady=6)
         tk.Label(g, text="TPOC 固定加機台編號（例：機台編號-CH03-BG-01）", bg=CARD, fg=SUB,
                  font=(self.f, 9)).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        ttk.Checkbutton(g, text="有問題自動回報（內容和圖面會加密，只有維護的人打得開）", variable=self.v_report,
-                        command=self.toggle_report).grid(row=7, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        if report.enabled():
+            ttk.Checkbutton(g, text="有問題自動回報（內容和圖面會加密，只有維護的人打得開）", variable=self.v_report,
+                            command=self.toggle_report).grid(row=7, column=0, columnspan=2, sticky="w", pady=(14, 0))
         return f
 
     def page_review(self):
