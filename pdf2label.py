@@ -113,7 +113,39 @@ def _ocr_token(text, conf):
     return t, conf < OCR_MIN_CONF
 
 
-def ocr_page_words(pdf_path, index):
+def ocr_page(pdf_path, index, log=None):
+    """OCR 一頁，掃描時轉 90 度、上下顛倒的會先轉正。回傳 (字, 轉正後的頁面大小 .width / .height)。
+    OCR 套件連倒著的字都認得，所以不能看認出幾個字，要看位置：單線圖的終點都在右半邊。"""
+    from types import SimpleNamespace
+
+    def side(words, axis):
+        """終點落在哪半邊：> 0 右（下）半邊、< 0 左（上）半邊、0 沒有終點或看不出來。"""
+        a, b, size = ("x0", "x1", words.size[0]) if axis == "x" else ("top", "bottom", words.size[1])
+        return sum(1 if w[a] + w[b] > size else -1 for w in words if EP_OCR_OK.match(w["text"]))
+
+    def again(turn):
+        if log:
+            log("圖面方向不對，轉正後重新 OCR…")
+        return ocr_page_words(pdf_path, index, turn)
+
+    words = ocr_page_words(pdf_path, index)
+    long = [w for w in words if len(w["text"]) >= 3]
+    if long and sum(not w["upright"] for w in long) > len(long) / 2:  # 字大多是直的：整頁轉了 90 度
+        turn = 3 if side(words, "y") < 0 else 1
+        words = again(turn)
+        if side(words, "x") < 0:
+            words = again(4 - turn)
+    elif long and side(words, "x") < 0:  # 終點跑到左邊：上下顛倒
+        words = again(2)
+    width, height = getattr(words, "size", (0, 0))
+    return words, SimpleNamespace(width=width, height=height)
+
+
+class _Words(list):
+    """字的清單 + 頁面大小（轉正後）。"""
+
+
+def ocr_page_words(pdf_path, index, turn=0):
     """回傳跟 pdfplumber extract_words 一樣欄位的字，另加 conf / doubt。"""
     import numpy as np
     import pypdfium2 as pdfium
@@ -125,6 +157,8 @@ def ocr_page_words(pdf_path, index):
         doc.close()
     if img.ndim == 3:
         img = img[..., 0]
+    if turn:  # 逆時針轉幾個 90 度
+        img = np.rot90(img, turn)
     H, W = img.shape
     rgb = np.stack([img] * 3, axis=-1)
     s, step, boxes, cut = 72 / OCR_DPI, OCR_TILE - OCR_OVERLAP, [], []
@@ -175,7 +209,8 @@ def ocr_page_words(pdf_path, index):
             t2, d2 = _ocr_token(part, sc)
             words.append({"text": t2, "x0": x0 + (x1 - x0) * i / n, "x1": x0 + (x1 - x0) * pos / n,
                           "top": y0, "bottom": y1, "upright": upright, "doubt": d2})
-    out = []
+    out = _Words()
+    out.size = (W * s, H * s)
     for w in words:  # 相鄰分塊讀到同一個字、框的大小不一樣：只留一個
         h = max(w["bottom"] - w["top"], 1)
         if not any(o["text"] == w["text"] and abs(o["top"] + o["bottom"] - w["top"] - w["bottom"]) < h
@@ -204,9 +239,24 @@ def _fix_by_bank(w):
 _SIZE_PREFIX = re.compile(r'^(\d+(?:/\d+)?["”″\'’]+)(\S+)$')   # 1/4"CH03-BG-01：OCR 常把管徑跟終點黏在一起
 
 
+_GAS_SIZE = re.compile(r'^([A-Z][A-Za-z0-9]{1,6}?)([1357]/(?:2|4|8)["”″\'’]+)(\S*)$')   # GO21/2"：氣體跟管徑黏在一起
+
+
+# 3/8CH01-BG-10、8mmNP01-BG-01：管徑（吋號可能沒讀到）跟終點黏在一起
+_SIZE_EP = re.compile(r"^(\d[\d/\"”″'’]*(?:mm|A)?)((?:[A-Z]{2}|Nolabel)\d{2}-[A-Z0-9]{2,5}-\d{2})$")
+
+
 def _split_parts(text):
     out = []
     for part in text.split():
+        e = _SIZE_EP.match(part)
+        if e:
+            out += [e[1], e[2]]
+            continue
+        g = _GAS_SIZE.match(part)
+        if g:
+            out += [x for x in g.groups() if x]
+            continue
         m = _SIZE_PREFIX.match(part)
         out += [m.group(1), m.group(2)] if m else [part]
     return out
@@ -264,7 +314,7 @@ def find_eq(words):
 def find_machine_pos(words):
     for w in sorted(words, key=lambda w: not w["text"].startswith("機台柱位")):  # 「機台柱位」優先，沒有才用「柱位」
         if w["text"].startswith(("機台柱位", "柱位")):
-            rest = w["text"].split("：", 1)[-1].strip()
+            rest = re.split("[：:]", w["text"], maxsplit=1)[-1].strip() if re.search("[：:]", w["text"]) else ""
             if rest:
                 return rest
             same = [x for x in words if abs(x["top"] - w["top"]) < 5 and x["x0"] > w["x1"]]
@@ -321,6 +371,7 @@ class InkCheck:
 SIZE_RE = re.compile(r'^(?:\d+(?:-\d+)?(?:/\d+)?["”″]|\d+A|\d+mm)$')      # 管徑：1/4"、1-1/2"、15A、8mm
 EP_GEN = re.compile(r"^(?=[^-]*[A-Za-z])(?=.*\d)[A-Za-z0-9]+(?:-[A-Z0-9]+){1,4}$")   # 終點（一般）：英數字 + 橫線（第一段可小寫：Nolabel01-SG-01）
 TITLE_RE = re.compile(r"-V\d+$")
+EP_OCR_OK = re.compile(r"^(?:[A-Z]{2}|Nolabel)\d{2}-[A-Z0-9]+-\d{2}$")   # OCR 讀到這種格式就不用核對
 SRC_GEN = re.compile(r"^[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9.]+){3,}$")  # 來源（一般）：橫線分 4 段以上
 
 
@@ -346,6 +397,17 @@ def is_source(w, words):
     if t == PENDING or SRC_RE.match(t):
         return True
     return bool(SRC_GEN.match(t)) and not _size_before(w, words) and not EP_RE.match(t)
+
+
+# 來源編號裡的氣體代號 → 圖上寫的氣體（比對過實際圖面；N2LP 有 PN2 也有 GN2，不列）
+GAS_CODE = {"N2": "GN2", "GN2": "GN2", "O2": "GO2", "GO2": "GO2", "DA": "CDA", "CDA": "CDA", "NG": "NG",
+            "AN2": "PN2", "PN2": "PN2", "AAAr": "PAr", "PAr": "PAr", "AHe": "PHe", "PHe": "PHe", "AO2": "PO2", "PO2": "PO2"}
+_SRC_CODE = re.compile(r"^(?:[A-Z]{1,3}-)?[A-Z]\d-(?:\d-)?([A-Za-z0-9]+)-L[A-Z]?\d")
+
+
+def gas_of_source(text):
+    m = _SRC_CODE.match(text)
+    return GAS_CODE.get(m[1]) if m else None
 
 
 def left_headers(words, right):
@@ -409,8 +471,15 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None, orphan
         if is_source(w, words):
             # 氣體名稱那一行：在來源正上方、左右範圍跟來源文字重疊（靠右對齊）
             cand = [x for x in words if x["x0"] >= w["x0"] - 60 and x["x1"] <= w["x1"] + 10
-                    and GAS_ABOVE[0] <= w["top"] - x["top"] <= GAS_ABOVE[1]]
+                    and GAS_ABOVE[0] <= w["top"] - x["top"] <= GAS_ABOVE[1]
+                    and x["bottom"] - x["top"] > (w["bottom"] - w["top"]) * 0.6]  # 圖框側邊直書的小字（Binding Line）不算
+            hint = gas_of_source(w["text"])
             if not cand:
+                if not SRC_RE.match(w["text"]):
+                    continue
+                # 認不出上面的氣體名稱：來源還是要留著，不然後面的終點會歸到上一組
+                sources.append({"gas": hint or "?", "point": w["text"], "y": w["top"] - (w["bottom"] - w["top"]) * 1.3,
+                                "doubt": {"系統名稱"} | ({"點位"} if w.get("doubt") else set())})
                 continue
             line_top = max(x["top"] for x in cand)
             line = sorted([x for x in cand if abs(x["top"] - line_top) < 3], key=lambda x: x["x0"])
@@ -420,7 +489,13 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None, orphan
             point = pending_text if w["text"] == PENDING else w["text"]
             gas = line[0]
             doubt = set()
-            if gas.get("doubt") or not GAS_RE.match(gas["text"]):
+            if hint and gas["text"] == hint:
+                pass  # 跟來源編號裡的代號一致
+            elif hint and "doubt" in gas:  # OCR 讀的跟代號不一致：用代號；讀到的字開頭就是它（後面黏到符號）的不用核對
+                if not gas["text"].startswith(hint):
+                    doubt.add("系統名稱")
+                gas = dict(gas, text=hint)
+            elif hint or gas.get("doubt") or not GAS_RE.match(gas["text"]):
                 doubt.add("系統名稱")
             if w["text"] != PENDING and _ocr_unsure(w, SRC_RE) or w.get("doubt"):
                 doubt.add("點位")
@@ -445,7 +520,7 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None, orphan
         owner = [s for s in sources if s["y"] <= w["top"] + EP_TOL]
         if owner:
             s = owner[-1]
-            doubt = set(s["doubt"]) | ({"TPOC"} if _ocr_unsure(w, EP_RE) else set())
+            doubt = set(s["doubt"]) | ({"TPOC"} if _ocr_unsure(w, EP_OCR_OK) else set())
             result.append((s["gas"], fix_nolabel(w["text"]), s["point"], doubt))
         elif orphans is not None:
             orphans.append(w["text"])
@@ -456,6 +531,9 @@ LOOSE_EP = re.compile(r"^[A-Za-z0-9]{3,5}-[A-Za-z0-9]{1,5}-[A-Za-z0-9]{1,3}$")
 LOOSE_SRC = re.compile(r"^[A-Za-z0-9]{1,3}-\S+-[A-Za-z0-9]{2,4}-\S+$")
 
 
+INNER_EP = re.compile(r"[A-Za-z]{2}\d{2}-[A-Za-z0-9]{2,5}-\d{2}")   # 字裡面藏著像終點的
+
+
 def near_misses(page, words):
     """OCR 讀到「像終點 / 來源、但格式不符」的字：可能是認錯字而漏掉的，列出來給人看圖確認。"""
     bottom, right = frame_limits(words, page)
@@ -463,7 +541,8 @@ def near_misses(page, words):
     for w in words:
         t = w["text"]
         if w["top"] < bottom and w["x1"] < right and w.get("upright", True) \
-                and (LOOSE_EP.match(t) or LOOSE_SRC.match(t)) and not (EP_RE.match(t) or SRC_RE.match(t)):
+                and (LOOSE_EP.match(t) or LOOSE_SRC.match(t) or INNER_EP.search(t)) \
+                and not (EP_OCR_OK.match(t) or SRC_RE.match(t) or is_endpoint(w, words)):
             out.append(t)
     return out
 
@@ -491,10 +570,10 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
                 # 沒抓到東西又不是點料表 → 可能字是線條 / 圖片，改用 OCR
                 if log:
                     log(f"{Path(path).name} 第 {i + 1} 頁沒有文字，OCR 中…")
-                owords = ocr_page_words(path, i)
+                owords, opage = ocr_page(path, i, (lambda t, i=i: log(f"{Path(path).name} 第 {i + 1} 頁{t}")) if log else None)
                 if not any("點料" in w["text"] for w in owords):
                     orphans = []
-                    items, words = parse_page(page, pending_text, owords, orphans=orphans)
+                    items, words = parse_page(opage, pending_text, owords, orphans=orphans)
                     used_ocr = bool(items)
                     if used_ocr:
                         ocr_pages.append(i + 1)
@@ -502,7 +581,7 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
                         for w in owords:
                             if w.get("bank_from"):
                                 warnings.append(f"{Path(path).name} 第 {i + 1} 頁：照單字庫改字：{w['bank_from']} → {w['text']}")
-                        for t in near_misses(page, owords):
+                        for t in near_misses(opage, owords):
                             warnings.append(f"{Path(path).name} 第 {i + 1} 頁：OCR 讀到「{t}」，格式不符沒採用，請看圖確認是否漏掉")
                         if not items:
                             warnings.append(f"{Path(path).name} 第 {i + 1} 頁：沒有文字，OCR 也沒抓到資料")
@@ -517,6 +596,9 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
                 blank = [e for g, e, p, d in items if not p]
                 if blank:
                     warnings.append(f"{where}：{len(blank)} 筆圖上沒寫來源，點位留空（{'、'.join(sorted(set(blank)))}）")
+                odd = sorted({(g, p) for g, e, p, d in items if gas_of_source(p) not in (None, g)})
+                for g, p in odd:
+                    warnings.append(f"{where}：氣體寫「{g}」，但來源「{p}」的代號是 {gas_of_source(p)}，請看圖確認")
                 for g, e, p, d in items:
                     if p.endswith("-"):
                         warnings.append(f"{where}：{e} 的來源「{p}」圖上沒寫完，請補上")
