@@ -31,7 +31,7 @@ except Exception:  # noqa
 APP_TITLE = "小黃掛牌"
 
 EP_RE = re.compile(r"^[A-Z]{2}\d{2}-[A-Z0-9]+-\d{2}$")          # 終點編號：CH03-BG-01、MF01-CDA-01
-SRC_RE = re.compile(r"^[A-Z]\d(?:-[A-Za-z0-9]+)+-L\d+-\S+$")    # 來源點位：R1-N2-L20-r.5-02-03、A3-2-CDA-L40-h.5-08-25
+SRC_RE = re.compile(r"^(?:[A-Z]{1,3}-)?[A-Z]\d(?:-[A-Za-z0-9]+)+-L\d+-\S+$")    # 來源點位：R1-N2-L20-r.5-02-03、A3-2-CDA-L40-h.5-08-25
 GAS_ABOVE = (8, 40)       # 氣體名稱在來源點位上方的距離範圍（pt）
 EP_TOL = 20               # 終點文字可比氣體那一行高出的容許值（pt）
 PENDING = "待排點"
@@ -82,6 +82,10 @@ def fix_ep(t):
 
 def fix_src(t):
     p = t.split("-")
+    # 前面多一段廠區（MB-P1-PN2-L30-…）：那段是英文字母，後面照一般格式修
+    if len(p) > 4 and len(p[1]) == 2 and p[1][1].translate(_TO_DIGIT).isdigit() and not p[0][1:].isdigit():
+        head, rest = p[0].translate(_TO_ALPHA).upper(), fix_src("-".join(p[1:]))
+        return f"{head}-{rest}" if rest and SRC_RE.match(f"{head}-{rest}") else None
     if len(p) < 4 or len(p[0]) != 2:
         return None
     p[0] = p[0][0].translate(_TO_ALPHA).upper() + p[0][1].translate(_TO_DIGIT)
@@ -171,9 +175,14 @@ def ocr_page_words(pdf_path, index):
             t2, d2 = _ocr_token(part, sc)
             words.append({"text": t2, "x0": x0 + (x1 - x0) * i / n, "x1": x0 + (x1 - x0) * pos / n,
                           "top": y0, "bottom": y1, "upright": upright, "doubt": d2})
-    for w in words:
-        _fix_by_bank(w)
-    return words
+    out = []
+    for w in words:  # 相鄰分塊讀到同一個字、框的大小不一樣：只留一個
+        h = max(w["bottom"] - w["top"], 1)
+        if not any(o["text"] == w["text"] and abs(o["top"] + o["bottom"] - w["top"] - w["bottom"]) < h
+                   and abs(o["x0"] + o["x1"] - w["x0"] - w["x1"]) < h * 2 for o in out):
+            _fix_by_bank(w)
+            out.append(w)
+    return out
 
 
 def _fix_by_bank(w):
@@ -309,7 +318,7 @@ class InkCheck:
         return part.size > 0 and (part < 128).mean() > 0.03
 
 
-SIZE_RE = re.compile(r'^\d+(?:/\d+)?["”″]$')                       # 管徑：1/4"、3/8"
+SIZE_RE = re.compile(r'^(?:\d+(?:-\d+)?(?:/\d+)?["”″]|\d+A|\d+mm)$')      # 管徑：1/4"、1-1/2"、15A、8mm
 EP_GEN = re.compile(r"^(?=[^-]*[A-Za-z])(?=.*\d)[A-Za-z0-9]+(?:-[A-Z0-9]+){1,4}$")   # 終點（一般）：英數字 + 橫線（第一段可小寫：Nolabel01-SG-01）
 SRC_GEN = re.compile(r"^[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9.]+){3,}$")  # 來源（一般）：橫線分 4 段以上
 
@@ -343,7 +352,8 @@ def left_headers(words, right):
             continue
         h = max(z["bottom"] - z["top"], 1)
         line = [x for x in words if x is not z and abs(x["top"] - z["top"]) < h * 0.4]
-        if any(0 <= x["x0"] - z["x1"] < h * 0.8 and not re.match(r"^\d+F\W?$", x["text"]) for x in line):  # 2F、3F 樓層不算
+        if any(0 <= x["x0"] - z["x1"] < h * 0.8 and not re.match(r"^\d+F\W?$", x["text"]) and not SIZE_RE.match(x["text"])
+               for x in line):  # 2F、3F 樓層、後面那段管子的管徑（15A EP）不算
             continue  # 管徑後面緊接著字：是管材、閥件說明，不是左邊的標題
         name, edge = [], z["x0"]
         for x in sorted((x for x in line if x["x1"] <= z["x0"] + 1), key=lambda x: -x["x0"]):
@@ -1386,7 +1396,11 @@ def write_to_xlsm(path, table, marks, ask_mode, make_qr=False):
         except Exception as e:  # noqa
             raise RuntimeError(f"開不了 Excel，請確認有安裝 Excel 桌面版。\n（{e}）")
     try:
-        result = _fill_workbook(xl, path, table, marks, ask_mode, make_qr)
+        step = ["打開檔案"]
+        try:
+            result = _fill_workbook(xl, path, table, marks, ask_mode, make_qr, step)
+        except pythoncom.com_error as e:
+            raise _explain(e, step[0], xl) from e
         xl.Visible = True
         xl.UserControl = True  # 程式關掉後 Excel 照樣開著
         _bring_to_front(xl)
@@ -1413,7 +1427,24 @@ def _bring_to_front(xl):
         pass
 
 
-def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
+def _explain(error, step, xl):
+    """Excel 的錯誤 → 看得懂的訊息：卡在哪一步、Excel 說什麼（常常什麼都沒說）、版本。"""
+    info = error.excepinfo or ()
+    said = (info[2] if len(info) > 2 else None) or f"Excel 沒有說明原因（{(info[5] if len(info) > 5 else 0) or error.hresult}）"
+    try:
+        version = f"{xl.Version}.{xl.Build}"
+    except Exception:  # noqa
+        version = "?"
+    if step == "清掉舊資料":  # 第一個要改內容的動作：連這個都不行，就是整份檔案不能編輯
+        return RuntimeError("Excel 打開了標籤檔，但是不能編輯。\n\n"
+                            "請先開 Excel 新增空白檔，試試看能不能打字：\n"
+                            "・不能打字，或標題列寫「未授權」：Office 還沒啟用，或要重新登入\n"
+                            "・可以打字：把標籤檔改存到桌面再試一次\n\n"
+                            f"（{step}：{said}，Excel {version}）")
+    return RuntimeError(f"在「{step}」這一步失敗：\n{said}\n\n（Excel {version}）")
+
+
+def _fill_workbook(xl, path, table, marks, ask_mode, make_qr, step):
     target = str(Path(path).resolve()).lower()
     wb = None
     for w in xl.Workbooks:
@@ -1427,6 +1458,7 @@ def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
     except Exception:  # noqa
         raise RuntimeError(f"這個檔案沒有「{IN_SHEET}」分頁")
 
+    step[0] = "讀取資料輸入頁"
     last = 1
     for c in range(2, 9):  # B～H 最後一列有資料的
         last = max(last, ws.Cells(ws.Rows.Count, c).End(-4162).Row)  # xlUp
@@ -1437,6 +1469,7 @@ def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
         if mode is None:
             return 0, 0, 0
     if mode == "replace" and existing > 0:
+        step[0] = "清掉舊資料"
         old = ws.Range(f"A2:H{last}")
         old.ClearContents()
         old.Interior.ColorIndex = -4142  # 清掉上次標的顏色
@@ -1448,6 +1481,7 @@ def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
     if not n:
         return 0, start, 0
     end = start + n - 1
+    step[0] = "填入資料"
     ws.Range(f"B{start}:G{end}").NumberFormat = "@"  # 文字格式，避免 Excel 自動轉成日期 / 數字
     ws.Range(f"B{start}:H{end}").Value = [tuple(str(v) for v in r[:6]) + (r[6],) for r in table]
     try:
@@ -1456,6 +1490,7 @@ def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
         first_no = start - 1
     ws.Range(f"A{start}:A{end}").Value = [(first_no + k,) for k in range(n)]
 
+    step[0] = "標顏色"
     ocr_n = 0
     cols = {"系統名稱": "B", "TPOC": "C", "點位": "D"}
     for k, (ocr, doubt) in enumerate(marks[:n]):
@@ -1467,13 +1502,16 @@ def _fill_workbook(xl, path, table, marks, ask_mode, make_qr):
             ws.Range(f"{cols[name]}{row}").Interior.Color = DOUBT_FILL
     wb.Activate()
     if make_qr:  # 跑標籤檔自己的巨集（展開標籤清單、自動加頁、產生 QR），然後存檔
+        step[0] = "執行產生 QR 的巨集"
         msgs = run_macro_auto_ok(xl, f"'{wb.Name}'!QR_Code")
+        step[0] = "存檔"
         wb.Save()
         err = [m for m in msgs if "錯誤" in m or "找不到" in m]
         if err:
             e = RuntimeError("標籤檔巨集回報：\n" + "\n".join(err) + "\n\n（資料已填入並存檔，請在 Excel 檢查）")
             e.saved = True
             raise e
+    step[0] = "切到資料輸入頁"
     ws.Activate()
     ws.Range(f"B{start}").Select()
     return n, start, ocr_n
