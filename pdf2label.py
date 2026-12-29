@@ -1627,7 +1627,8 @@ if __name__ == "__main__":
             lines.append(f"rows {len(table)} first {table[0][:3] if table else None}")
             with pdfplumber.open(pdf) as doc:
                 n = min(1, len(doc.pages) - 1)
-                items, _ = parse_page(doc.pages[n], PENDING, ocr_page_words(pdf, n))
+                owords, opage = ocr_page(pdf, n)
+                items, _ = parse_page(opage, PENDING, owords)
             lines.append(f"ocr page{n + 1} rows {len(items)}")
             import shutil
             shutil.copyfile(TEMPLATE, xlsm)
