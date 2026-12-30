@@ -17,7 +17,7 @@ import zipfile
 PUBLIC_KEY = "SEeZ5tTjQAiY13x9SjjVPmnn4DBhGXcvGWDsayBzAwI="
 MAGIC = b"P2LR1"
 MAX_BYTES = 8 * 1024 * 1024   # 太大就改送有問題的那幾頁，再不行就不附圖面
-ENDPOINT = ""                 # 收件程式的網址；空白 = 不回報
+ENDPOINT = "https://script.google.com/macros/s/AKfycbzG8MQsfq_jKAiC0XU5PxAgU4AXUYNZmgzy_RoO81ACgQko93U-uwK31wN1GkIxzrqJAA/exec"  # 收件程式的網址；空白 = 不回報
 
 # 讀圖提醒裡，看起來是程式沒讀懂的才回報（圖上本來就沒寫、被遮住這些不用）
 REPORT_WARNINGS = ("找不到來源，沒有採用", "OCR 也沒抓到資料", "沒找到單線圖資料", "找不到機台編號")
