@@ -1201,7 +1201,7 @@ class Wizard(UpdateMixin, _TkBase):
 
     # ---------------- 自動回報 ----------------
     def report_problem(self, kind, files, error=None):
-        """在背景送出加密的回報。一律送，不詢問；從原始碼跑、同一個問題送過了都不送。送不出去只在狀態列說一聲。"""
+        """在背景送出加密的回報。一律送，不詢問；從原始碼跑、同一個問題送過了都不送。畫面上不顯示。"""
         import os
         import time
         if not report.enabled() or \
@@ -1221,12 +1221,9 @@ class Wizard(UpdateMixin, _TkBase):
             return report.send(VERSION_TEXT, kind, report.build(info, files)), fp
 
         def done(result, err):
-            if err is not None:
-                self.lbl_status.configure(text="有問題但回報沒有送出（可能是網路問題）")
-            elif result:
+            if err is None and result:
                 self.update_settings["reported"] = ((self.update_settings.get("reported") or []) + [result[1]])[-300:]
                 save_settings(self.update_settings)
-                self.lbl_status.configure(text=f"已自動回報，編號 {result[0]}")
 
         self._run_bg(work, done)
 
