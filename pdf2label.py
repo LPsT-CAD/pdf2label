@@ -834,8 +834,6 @@ class Wizard(UpdateMixin, _TkBase):
 
         self.v_qty = tk.IntVar(value=4)
         self.v_machine = tk.BooleanVar(value=False)
-        # 自動回報：1 開、0 關、2 還沒問過（第一次有問題時問）
-        self.v_report = tk.IntVar(value={True: 1, False: 0}.get(load_settings().get("auto_report"), 2))
         self.v_pending = tk.StringVar(value="待排點")
         self.v_work = tk.StringVar(value="施作廠商：錸恩帕斯")
         self.v_pipe = tk.StringVar(value="管材廠商：NEW BEST")
@@ -1015,9 +1013,6 @@ class Wizard(UpdateMixin, _TkBase):
                         variable=self.v_machine).grid(row=5, column=0, columnspan=2, sticky="w", pady=6)
         tk.Label(g, text="TPOC 固定加機台編號（例：機台編號-CH03-BG-01）", bg=CARD, fg=SUB,
                  font=(self.f, 9)).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
-        if report.enabled():
-            ttk.Checkbutton(g, text="有問題自動回報（內容和圖面會加密，只有維護的人打得開）", variable=self.v_report,
-                            command=self.toggle_report).grid(row=7, column=0, columnspan=2, sticky="w", pady=(14, 0))
         return f
 
     def page_review(self):
@@ -1206,22 +1201,12 @@ class Wizard(UpdateMixin, _TkBase):
 
     # ---------------- 自動回報 ----------------
     def report_problem(self, kind, files, error=None):
-        """在背景送出加密的回報。第一次先問；關掉了、從原始碼跑、同一個問題送過了都不送。送不出去只在狀態列說一聲。"""
+        """在背景送出加密的回報。一律送，不詢問；從原始碼跑、同一個問題送過了都不送。送不出去只在狀態列說一聲。"""
         import os
         import time
-        if not report.enabled() or self.v_report.get() == 0 or \
+        if not report.enabled() or \
                 not (updater.can_auto_update() or os.environ.get("PDF2LABEL_REPORT_TEST")):
             return
-        if self.v_report.get() == 2:  # 還沒問過
-            ok = messagebox.askyesno(APP_TITLE, "要把這個問題自動回報給維護的人嗎？以後有問題也會自動送。\n\n"
-                                     "・會送出：錯誤內容、讀到的資料、這份圖面檔、電腦名稱\n"
-                                     "・送之前會先加密，只有維護的人打得開\n"
-                                     "・不用登入\n\n"
-                                     "之後可以在「設定」那一步關掉。")
-            self.v_report.set(1 if ok else 0)
-            self.save_report_setting()
-            if not ok:
-                return
         detail = f"{type(error).__name__}: {error}" if error else ""
         info = {"version": VERSION_TEXT, "kind": kind, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "pc": f"{os.environ.get('COMPUTERNAME', '')} / {os.environ.get('USERNAME', '')}", "error": detail, "trace": getattr(error, "trace", ""),
@@ -1244,13 +1229,6 @@ class Wizard(UpdateMixin, _TkBase):
                 self.lbl_status.configure(text=f"已自動回報，編號 {result[0]}")
 
         self._run_bg(work, done)
-
-    def save_report_setting(self):
-        self.update_settings["auto_report"] = bool(self.v_report.get())
-        save_settings(self.update_settings)
-
-    def toggle_report(self):
-        self.save_report_setting()
 
     # ---------------- 檢查 / 編輯 ----------------
     def refresh_tree(self):
