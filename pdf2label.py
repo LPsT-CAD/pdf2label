@@ -319,7 +319,8 @@ def find_machine_pos(words):
                 return rest
             same = [x for x in words if abs(x["top"] - w["top"]) < 5 and x["x0"] > w["x1"]]
             if same:
-                return min(same, key=lambda x: x["x0"])["text"]
+                t = min(same, key=lambda x: x["x0"])["text"]
+                return "" if re.search("[：:]", t) else t  # 柱位沒填，右邊是下一個欄位（Bay位：…）
     return ""
 
 
@@ -385,7 +386,7 @@ def _size_before(w, words):
 def is_endpoint(w, words):
     """終點：已知格式（CH03-BG-01），或「管徑後面接的英數字橫線編號」（格式不一定）。"""
     t = w["text"]
-    if EP_RE.match(t):
+    if EP_RE.match(t) or EP_OCR_OK.match(fix_nolabel(t)):  # Nolabel01-SG-01 也是固定寫法，前面管徑打錯（1/4nch）也要認得
         return True
     if TITLE_RE.search(t) or not EP_GEN.match(t):  # 圖上的大標題「機台編號-1-V1」不是終點
         return False
@@ -502,7 +503,9 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None, orphan
             sources.append({"gas": gas["text"], "point": point, "y": line_top, "doubt": doubt})
     # 來源不是已知格式的（VB…-S1、LDS-1、O ZONE…）：照左邊「名稱 管徑 / 下一行來源」的排法補
     known = [s["y"] for s in sources]
+    left_src = set()  # 左邊的來源有時寫得跟終點一樣（Gas Box：左右都是 CH06-LDS-01），不能再當成終點算一次
     for name, src, y in left_headers(words, right):
+        left_src.update(id(x) for x in src)
         if any(abs(y - k) < 5 for k in known):
             continue
         doubt = set()
@@ -516,7 +519,7 @@ def parse_page(page, pending_text, all_words=None, ink=None, hidden=None, orphan
     sources.sort(key=lambda s: s["y"])
 
     result = []
-    for w in sorted((w for w in words if is_endpoint(w, words)), key=lambda w: (w["top"], w["x0"])):
+    for w in sorted((w for w in words if id(w) not in left_src and is_endpoint(w, words)), key=lambda w: (w["top"], w["x0"])):
         owner = [s for s in sources if s["y"] <= w["top"] + EP_TOL]
         if owner:
             s = owner[-1]
@@ -534,14 +537,14 @@ LOOSE_SRC = re.compile(r"^[A-Za-z0-9]{1,3}-\S+-[A-Za-z0-9]{2,4}-\S+$")
 INNER_EP = re.compile(r"[A-Za-z]{2}\d{2}-[A-Za-z0-9]{2,5}-\d{2}")   # 字裡面藏著像終點的
 
 
-def near_misses(page, words):
+def near_misses(page, words, ocr=True):
     """OCR 讀到「像終點 / 來源、但格式不符」的字：可能是認錯字而漏掉的，列出來給人看圖確認。"""
     bottom, right = frame_limits(words, page)
     out = []
     for w in words:
         t = w["text"]
         if w["top"] < bottom and w["x1"] < right and w.get("upright", True) \
-                and (LOOSE_EP.match(t) or LOOSE_SRC.match(t) or INNER_EP.search(t)) \
+                and (INNER_EP.search(t) or ocr and (LOOSE_EP.match(t) or LOOSE_SRC.match(t))) \
                 and not (EP_OCR_OK.match(t) or SRC_RE.match(t) or is_endpoint(w, words)):
             out.append(t)
     return out
@@ -563,6 +566,8 @@ def parse_pdf(path, pending_text, log=None, warnings=None):
             items, words = parse_page(page, pending_text, ink=InkCheck(path, i), hidden=hidden, orphans=orphans)
             _collect_words(w["text"] for w in words)  # 文字層的字是確定對的 → 收進單字庫
             if warnings is not None:
+                for t in near_misses(page, words, ocr=False):
+                    warnings.append(f"{Path(path).name} 第 {i + 1} 頁：「{t}」像終點，但格式不符沒採用，請看圖確認是否漏掉")
                 for t in hidden:
                     warnings.append(f"{Path(path).name} 第 {i + 1} 頁：「{t}」在圖上看不到（被遮住），已略過")
             used_ocr = False
