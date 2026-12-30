@@ -1613,6 +1613,9 @@ if __name__ == "__main__":
             import shutil
             shutil.copyfile(TEMPLATE, xlsm)
             lines.append(f"xlsm {write_to_xlsm(xlsm, table, marks, lambda _: 'replace', make_qr=True)}")
+            if report.enabled():  # 真的送一筆測試回報，確認打包後加密、連線都正常
+                blob = report.build({"version": VERSION_TEXT, "kind": "測試", "error": "exe 自我測試"}, [])
+                lines.append(f"report {report.send(VERSION_TEXT, '測試', blob)}")
         except Exception as e:  # noqa
             import traceback
             lines.append("ERROR " + traceback.format_exc())
